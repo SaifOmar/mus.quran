@@ -1610,7 +1610,7 @@ Item {
     // receives local files (see _mpvLoad).
 
     function _mpvCommandLine() {
-        return ["mpv", "--idle", "--no-video", "--no-terminal", "--no-config", "--no-input-default-bindings", "--no-osc", "--demuxer-max-bytes=2M", "--demuxer-max-back-bytes=1M", "--demuxer-readahead-secs=15", "--input-ipc-server=" + root.mpvSocketPath];
+        return ["mpv", "--idle", "--no-video", "--no-terminal", "--no-config", "--no-input-default-bindings", "--no-osc", "--audio-client-name=Quran", "--demuxer-max-bytes=2M", "--demuxer-max-back-bytes=1M", "--demuxer-readahead-secs=15", "--input-ipc-server=" + root.mpvSocketPath];
     }
 
     function _maybeStartMpv() {
