@@ -20,6 +20,7 @@ import signal
 import threading
 import time
 
+from mpris import MprisService, watch_stdin
 from proxyhandler import ProxyServer
 from rangecache import RangeCache
 from session import new_token, write_handoff
@@ -105,6 +106,10 @@ def main():
 
     watch_state_file(args.state_file, cache, args.budget_bytes, logger)
 
+    mpris = MprisService(logger=logger)
+    mpris.start()
+    watch_stdin(mpris)
+
     stop_event = threading.Event()
 
     def _shutdown(signum, frame):
@@ -124,6 +129,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        mpris.stop()
         proxy.shutdown()
         try:
             os.remove(args.token_file)

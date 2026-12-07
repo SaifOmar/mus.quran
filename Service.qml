@@ -129,7 +129,16 @@ Item {
     // mushaf. Cleared on completion; one-shot resumed on startup.
     property var downloadIntent: null
     property bool downloadResumeTried: false
-    property string mpvMprisScript: ""  // resolved mpv-mpris plugin path ("" = not found)
+
+    onIsPlayingChanged: root._syncMprisState()
+    onIsPausedChanged: root._syncMprisState()
+    onHasMediaChanged: root._syncMprisState()
+    onSurahNumberChanged: root._syncMprisState()
+    onReciterIdChanged: root._syncMprisState()
+    onLanguageChanged: root._syncMprisState()
+    onMpvDurationMsChanged: root._syncMprisState()
+    onMpvSeekableChanged: root._syncMprisState()
+    onProxyReadyChanged: if (root.proxyReady) root._syncMprisState()
 
     function _inCooldown(id, n) {
         return Model.cooldownActive(root.fetchCooldowns, id + ":" + n, Date.now());
@@ -351,11 +360,15 @@ Item {
             root.mpvPaused = (v === true);
         } else if (name === "time-pos") {
             if (typeof v === "number" && isFinite(v)) {
-                root.mpvPositionMs = Math.round(v * 1000);
+                var prevPos = root.mpvPositionMs;
+                var newPos = Math.round(v * 1000);
+                root.mpvPositionMs = newPos;
                 // Persist only while media is loaded and not at EOF — never from the
                 // idle/teardown nulls mpv sends after the file ends.
                 if (root.hasMedia && !root.mpvEof)
                     root.savedPosition = root.mpvPositionMs;
+                if (Math.abs(newPos - prevPos) > 1500)
+                    root._syncMprisState();
             }
         } else if (name === "duration") {
             if (typeof v === "number" && isFinite(v) && v > 0)
@@ -513,7 +526,6 @@ Item {
             id: id,
             n: n
         };
-        root._setMprisMetadata(id, n);
         root.resumePending = false;
         root._mpvLoad(url, autoplay, positionMs);
         root.saveState();
@@ -604,22 +616,72 @@ Item {
             root.reciterId = target.id;
             root.surahNumber = target.n;
             root._mpvLoad(Model.localAudioUrl(root.dataDir, target.id, target.n), target.autoplay, target.positionMs);
-            root._setMprisMetadata(target.id, target.n);
             root.resumePending = false;
             root.saveState();
         }
         pumpLocalValidation();
     }
 
-    // Set mpv's force-media-title and artist so mpv-mpris surfaces surah/reciter
-    // names instead of the raw CDN URL in playerctl metadata.
-    function _setMprisMetadata(id, n) {
-        var surah = root.currentSurahFor(n);
-        var reciter = root.reciterFor(id);
-        var title = surah ? Model.surahDisplayLabel(surah, root.language) : ("Surah " + n);
-        var artist = reciter ? Model.reciterDisplayLabel(reciter, root.language) : id;
-        root._mpvCommand(["set_property", "force-media-title", title]);
-        root._mpvCommand(["set_property", "audio-display-metadata/by-key/artist", artist]);
+    function _syncMprisState() {
+        if (!proxyProc.running)
+            return;
+        var status = root.isPlaying ? "Playing" : (root.isPaused ? "Paused" : "Stopped");
+        var payload = {
+            status: status,
+            hasMedia: root.hasMedia,
+            surah: root.surahNumber,
+            title: root.hasMedia ? root.surahLabel(root.surahNumber) : "",
+            artist: root.hasMedia ? root.reciterLabel() : "",
+            durationMs: Math.max(0, Math.round(root.mpvDurationMs || 0)),
+            positionMs: Math.max(0, Math.round(root.mpvPositionMs || 0)),
+            seekable: root.mpvSeekable
+        };
+        proxyProc.write(JSON.stringify(payload) + "\n");
+    }
+
+    function _handleMprisLine(line) {
+        var s = String(line);
+        if (s === "mpris play") {
+            if (!root.isPlaying)
+                root.playPause();
+            return true;
+        }
+        if (s === "mpris pause") {
+            if (root.isPlaying)
+                root.playPause();
+            return true;
+        }
+        if (s === "mpris play_pause") {
+            root.playPause();
+            return true;
+        }
+        if (s === "mpris stop") {
+            root.stopPlayback();
+            return true;
+        }
+        if (s === "mpris next") {
+            root.next();
+            return true;
+        }
+        if (s === "mpris previous") {
+            root.previous();
+            return true;
+        }
+        var seekMatch = s.match(/^mpris seek (-?\d+)$/);
+        if (seekMatch) {
+            var offsetMs = parseInt(seekMatch[1], 10);
+            if (isFinite(offsetMs))
+                root.seek(Math.max(0, root.mpvPositionMs + offsetMs));
+            return true;
+        }
+        var posMatch = s.match(/^mpris set_position (\d+)$/);
+        if (posMatch) {
+            var posMs = parseInt(posMatch[1], 10);
+            if (isFinite(posMs))
+                root.seek(posMs);
+            return true;
+        }
+        return false;
     }
 
     // Load a source into mpv. `loadfile` replaces whatever is playing, then the
@@ -1162,6 +1224,8 @@ Item {
     // it as a permanent download (the widget/download UI then treats it like any
     // other downloaded surah; subsequent plays use the local file).
     function onProxyLine(line) {
+        if (root._handleMprisLine(line))
+            return;
         var m = String(line).match(/^promoted (\S+) (\d+)$/);
         if (!m)
             return;
@@ -1519,7 +1583,6 @@ Item {
     Component.onCompleted: {
         root.fetchReciters();
         sockCleanProc.running = true;
-        mprisFindProc.running = true;
         // Resolve the audio-engine binaries first; _startProxy is a no-op until
         // they are found (or setupRequired is set).
         toolProbeProc.command = ["bash", "-c", 'plugin="$HOME/.config/omarchy/plugins/mus.quran";' + ' for b in quranproxyd.py quranctl.py; do c="";' + '   [ -f "$plugin/$b" ] && c="$plugin/$b";' + '   [ -z "$c" ] && [ -f "$HOME/.local/bin/$b" ] && c="$HOME/.local/bin/$b";' + '   [ -n "$c" ] && echo "${b%.py} $c"; done'];
@@ -1546,19 +1609,14 @@ Item {
     // autoload would silently drop MPRIS. No network flags: mpv only ever
     // receives local files (see _mpvLoad).
 
-    // Full mpv command line, built once the mpris plugin path is known.
     function _mpvCommandLine() {
-        var cmd = ["mpv", "--idle", "--no-video", "--no-terminal", "--no-config", "--no-input-default-bindings", "--no-osc", "--demuxer-max-bytes=2M", "--demuxer-max-back-bytes=1M", "--demuxer-readahead-secs=15", "--input-ipc-server=" + root.mpvSocketPath];
-        if (root.mpvMprisScript !== "")
-            cmd.push("--script=" + root.mpvMprisScript);
-        return cmd;
+        return ["mpv", "--idle", "--no-video", "--no-terminal", "--no-config", "--no-input-default-bindings", "--no-osc", "--demuxer-max-bytes=2M", "--demuxer-max-back-bytes=1M", "--demuxer-readahead-secs=15", "--input-ipc-server=" + root.mpvSocketPath];
     }
 
-    // Start mpv once both the socket-cleanup and the mpris probe finished.
     function _maybeStartMpv() {
         if (root.shuttingDown || mpvProc.running)
             return;
-        if (sockCleanProc.running || mprisFindProc.running)
+        if (sockCleanProc.running)
             return;
         mpvProc.command = root._mpvCommandLine();
         mpvProc.running = true;
@@ -1581,19 +1639,6 @@ Item {
         onExited: function (exitCode) {
             root.onMpvExited(exitCode);
         }
-    }
-
-    // Locate the mpv-mpris C plugin in the standard install locations. When it
-    // is missing, playback continues without system media control.
-    Process {
-        id: mprisFindProc
-        command: ["bash", "-c", 'for p in /usr/lib/mpv/mpv-mpris/mpv_mpris.so /usr/lib64/mpv/mpv-mpris/mpv_mpris.so /usr/share/mpv/scripts/mpv-mpris/mpv_mpris.so /usr/lib/mpv-mpris/mpris.so /etc/mpv/scripts/mpris.so "$HOME/.config/mpv/scripts/mpv-mpris/mpv_mpris.so" "$HOME/.local/lib/mpv/mpv-mpris/mpv_mpris.so"; do [ -f "$p" ] && { echo "$p"; exit 0; }; done; exit 1']
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.mpvMprisScript = text.trim()
-        }
-        running: false
-        onExited: root._maybeStartMpv()
     }
 
     Timer {
@@ -1816,6 +1861,7 @@ Item {
     Process {
         id: proxyProc
         running: false
+        stdinEnabled: true
         stdout: SplitParser {
             onRead: function (line) {
                 root.onProxyLine(line);
