@@ -14,9 +14,16 @@ Security guardrails:
 """
 
 import json
+import os
+import stat
+import struct
 import sys
 import threading
 import time
+from pathlib import Path
+
+from session import create_exclusive_tmp
+from urlsafety import is_safe_identifier
 
 BUS_NAME = "org.mpris.MediaPlayer2.quran"
 OBJECT_PATH = "/org/mpris/MediaPlayer2"
@@ -28,6 +35,9 @@ NO_TRACK = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 MAX_TEXT_LEN = 256
 MAX_LINE_BYTES = 8192
 MAX_TIME_MS = 86400000
+MAX_ID3_TAG_BYTES = 2 * 1024 * 1024
+MAX_ART_BYTES = 2 * 1024 * 1024
+ART_EXTS = ("png", "jpg", "webp")
 VALID_STATUSES = ("Playing", "Paused", "Stopped")
 
 MPRIS_XML = """
@@ -109,6 +119,223 @@ def track_id_for(surah_number, has_media):
     return f"/org/mpris/MediaPlayer2/quran/surah_{n}"
 
 
+def _detect_image_ext(data):
+    if len(data) < 12:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _unsync_decode(data):
+    return data.replace(b"\xff\x00", b"\xff")
+
+
+def _synchsafe_int(b):
+    return ((b[0] & 0x7F) << 21) | ((b[1] & 0x7F) << 14) | ((b[2] & 0x7F) << 7) | (b[3] & 0x7F)
+
+
+def _skip_id3_text(body, start, encoding):
+    if encoding in (1, 2):  # UTF-16
+        i = start
+        end = len(body)
+        while i + 1 < end:
+            if body[i] == 0 and body[i + 1] == 0:
+                return i + 2
+            i += 2
+        return -1
+    idx = body.find(b"\x00", start)
+    return idx + 1 if idx != -1 else -1
+
+
+def _parse_apic_body(body, is_v22=False):
+    if len(body) < 8:
+        return None
+    enc = body[0]
+    if is_v22:
+        # PIC: 1 byte encoding, 3 bytes image format, 1 byte picture type, null-term desc, data
+        pic_type = body[4]
+        img_start = _skip_id3_text(body, 5, enc)
+    else:
+        # APIC: 1 byte encoding, null-term MIME, 1 byte picture type, null-term desc, data
+        mime_end = body.find(b"\x00", 1)
+        if mime_end == -1 or mime_end + 2 >= len(body):
+            return None
+        pic_type = body[mime_end + 1]
+        img_start = _skip_id3_text(body, mime_end + 2, enc)
+    if img_start < 0 or img_start >= len(body):
+        return None
+    img = body[img_start:]
+    if len(img) > MAX_ART_BYTES:
+        return None
+    ext = _detect_image_ext(img)
+    if ext is None:
+        return None
+    return (pic_type, ext, img)
+
+
+def extract_id3_art(path):
+    """Extract embedded ID3v2 cover art (APIC/PIC) from an audio file.
+
+    Returns (ext, image_bytes) or None if no valid embedded image is present.
+    """
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            return None
+        with open(path, "rb") as f:
+            hdr = f.read(10)
+            if len(hdr) < 10 or hdr[:3] != b"ID3":
+                return None
+            ver = hdr[3]
+            if ver not in (2, 3, 4):
+                return None
+            flags = hdr[5]
+            tag_size = _synchsafe_int(hdr[6:10])
+            if tag_size <= 0 or tag_size > MAX_ID3_TAG_BYTES:
+                return None
+            data = f.read(tag_size)
+    except OSError:
+        return None
+
+    if len(data) < 10:
+        return None
+    if (flags & 0x80) and ver in (2, 3):
+        data = _unsync_decode(data)
+
+    pos = 0
+    if (flags & 0x40) and ver in (3, 4) and len(data) >= 4:
+        ext_size = _synchsafe_int(data[:4]) if ver == 4 else struct.unpack(">I", data[:4])[0] + 4
+        if ext_size <= 0 or ext_size >= len(data):
+            return None
+        pos = ext_size
+
+    fallback_match = None
+    frame_hdr_len = 6 if ver == 2 else 10
+
+    while pos + frame_hdr_len <= len(data):
+        if data[pos] == 0:
+            break
+        if ver == 2:
+            fid = data[pos:pos + 3]
+            fsize = (data[pos + 3] << 16) | (data[pos + 4] << 8) | data[pos + 5]
+            fflags = 0
+        else:
+            fid = data[pos:pos + 4]
+            fsize = _synchsafe_int(data[pos + 4:pos + 8]) if ver == 4 else struct.unpack(">I", data[pos + 4:pos + 8])[0]
+            fflags = struct.unpack(">H", data[pos + 8:pos + 10])[0]
+        pos += frame_hdr_len
+        if fsize <= 0 or pos + fsize > len(data):
+            break
+        body = data[pos:pos + fsize]
+        pos += fsize
+
+        if (ver == 2 and fid == b"PIC") or (ver in (3, 4) and fid == b"APIC"):
+            if ver == 4:
+                if fflags & 0x0002 or (flags & 0x80):
+                    body = _unsync_decode(body)
+                if fflags & 0x0001:
+                    body = body[4:]
+            parsed = _parse_apic_body(body, is_v22=(ver == 2))
+            if parsed is not None:
+                pic_type, ext, img = parsed
+                if pic_type == 3:  # Front cover
+                    return (ext, img)
+                if fallback_match is None:
+                    fallback_match = (ext, img)
+
+    return fallback_match
+
+
+def _is_safe_regular_file(path, check_owner=False):
+    if not path:
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        return False
+    return not (check_owner and st.st_uid != os.geteuid())
+
+
+def _ensure_art_dir(cache_dir):
+    if not cache_dir:
+        return ""
+    art_dir = os.path.join(os.path.abspath(cache_dir), "_art")
+    try:
+        os.makedirs(art_dir, mode=0o700, exist_ok=True)
+        st = os.lstat(art_dir)
+        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.geteuid():
+            return art_dir
+    except OSError:
+        pass
+    return ""
+
+
+def _write_art_atomic(dest_path, img_bytes):
+    tmp_name = create_exclusive_tmp(dest_path + ".tmp")
+    if not tmp_name:
+        return False
+    try:
+        with open(tmp_name, "wb") as f:
+            f.write(img_bytes)
+        os.rename(tmp_name, dest_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+
+def resolve_art_url(reciter, surah, state_dir="", cache_dir="", fallback_art=""):
+    """Resolve file:// URI for the surah's embedded art, or fallback cover art.
+
+    Returns (uri, is_fallback).
+    """
+    fallback_uri = ""
+    if fallback_art and _is_safe_regular_file(fallback_art):
+        fallback_uri = Path(os.path.abspath(fallback_art)).as_uri()
+
+    if not is_safe_identifier(reciter):
+        return (fallback_uri, True)
+
+    n = clamp_int(surah, 1, 114)
+    art_dir = _ensure_art_dir(cache_dir)
+
+    if art_dir:
+        for ext in ART_EXTS:
+            cached = os.path.join(art_dir, f"{reciter}_{n}.{ext}")
+            if _is_safe_regular_file(cached, check_owner=True):
+                return (Path(cached).as_uri(), False)
+
+    candidates = []
+    if state_dir:
+        candidates.append(os.path.join(os.path.abspath(state_dir), reciter, f"{n}.mp3"))
+    if cache_dir:
+        candidates.append(os.path.join(os.path.abspath(cache_dir), reciter, f"{n}.mp3"))
+        candidates.append(os.path.join(os.path.abspath(cache_dir), reciter, f"{n}.dat"))
+
+    for src in candidates:
+        if not _is_safe_regular_file(src):
+            continue
+        extracted = extract_id3_art(src)
+        if extracted is not None and art_dir:
+            ext, img_bytes = extracted
+            dest = os.path.join(art_dir, f"{reciter}_{n}.{ext}")
+            if _write_art_atomic(dest, img_bytes):
+                return (Path(dest).as_uri(), False)
+
+    return (fallback_uri, True)
+
+
 def parse_state_line(raw_line):
     if not isinstance(raw_line, str) or len(raw_line) > MAX_LINE_BYTES:
         return None
@@ -128,6 +355,8 @@ def parse_state_line(raw_line):
 
     has_media = bool(data.get("hasMedia", False))
     surah = clamp_int(data.get("surah", 1), 1, 114)
+    raw_reciter = data.get("reciter", "")
+    reciter = raw_reciter if is_safe_identifier(raw_reciter) else ""
     title = sanitize_text(data.get("title", ""))
     artist = sanitize_text(data.get("artist", ""))
     duration_ms = clamp_int(data.get("durationMs", 0), 0, MAX_TIME_MS)
@@ -138,6 +367,7 @@ def parse_state_line(raw_line):
         "status": status,
         "hasMedia": has_media,
         "surah": surah,
+        "reciter": reciter,
         "title": title,
         "artist": artist,
         "durationMs": duration_ms,
@@ -151,6 +381,7 @@ def _default_state():
         "status": "Stopped",
         "hasMedia": False,
         "surah": 1,
+        "reciter": "",
         "title": "",
         "artist": "",
         "durationMs": 0,
@@ -162,12 +393,25 @@ def _default_state():
 class MprisService:
     """Thread-safe MPRIS 2.2 service backed by Gio.DBus."""
 
-    def __init__(self, emit_command=None, logger=None):
+    def __init__(
+        self,
+        emit_command=None,
+        logger=None,
+        state_dir="",
+        cache_dir="",
+        fallback_art="",
+    ):
         self._emit = emit_command or self._default_emit
         self._logger = logger or (lambda msg: print(f"quranproxyd: {msg}", file=sys.stderr))
+        self._state_dir = state_dir
+        self._cache_dir = cache_dir
+        self._fallback_art = fallback_art
         self._lock = threading.Lock()
         self._emit_lock = threading.Lock()
         self._state = _default_state()
+        self._art_url = ""
+        self._art_is_fallback = True
+        self._art_key = ("", 0)
         self._pos_updated_at = time.monotonic()
 
         self._gi_loaded = False
@@ -236,13 +480,37 @@ class MprisService:
         seeked_us = None
         changed = {}
 
+        has_media = bool(new_state.get("hasMedia", False))
+        reciter = new_state.get("reciter", "")
+        surah = clamp_int(new_state.get("surah", 1), 1, 114)
+        art_key = (reciter, surah)
+
+        with self._lock:
+            need_art = has_media and (art_key != self._art_key or self._art_is_fallback)
+            resolved_art = self._art_url if has_media else ""
+            resolved_fallback = self._art_is_fallback if has_media else True
+
+        if need_art:
+            resolved_art, resolved_fallback = resolve_art_url(
+                reciter,
+                surah,
+                state_dir=self._state_dir,
+                cache_dir=self._cache_dir,
+                fallback_art=self._fallback_art,
+            )
+
         with self._lock:
             prev = self._state
+            prev_art = self._art_url
             prev_pos_ms = prev["positionMs"]
             if prev["status"] == "Playing":
                 prev_pos_ms += int(max(0.0, (now - self._pos_updated_at) * 1000.0))
 
             self._state = dict(new_state)
+            self._state.setdefault("reciter", "")
+            self._art_url = resolved_art
+            self._art_is_fallback = resolved_fallback
+            self._art_key = art_key if has_media else ("", 0)
             self._pos_updated_at = now
 
             if prev["status"] != new_state["status"]:
@@ -253,6 +521,7 @@ class MprisService:
                 or prev["title"] != new_state["title"]
                 or prev["artist"] != new_state["artist"]
                 or prev["durationMs"] != new_state["durationMs"]
+                or prev_art != resolved_art
             ):
                 changed["Metadata"] = True
             if prev["hasMedia"] != new_state["hasMedia"]:
@@ -349,6 +618,7 @@ class MprisService:
     def metadata_dict(self):
         with self._lock:
             st = dict(self._state)
+            art_url = self._art_url
         meta = {
             "mpris:trackid": track_id_for(st["surah"], st["hasMedia"]),
         }
@@ -359,6 +629,8 @@ class MprisService:
                 meta["xesam:title"] = st["title"]
             if st["artist"]:
                 meta["xesam:artist"] = [st["artist"]]
+            if art_url:
+                meta["mpris:artUrl"] = art_url
         return meta
 
     def _metadata_variant(self):
@@ -371,6 +643,8 @@ class MprisService:
             meta["xesam:title"] = GLib.Variant("s", raw["xesam:title"])
         if "xesam:artist" in raw:
             meta["xesam:artist"] = GLib.Variant("as", raw["xesam:artist"])
+        if "mpris:artUrl" in raw:
+            meta["mpris:artUrl"] = GLib.Variant("s", raw["mpris:artUrl"])
         return GLib.Variant("a{sv}", meta)
 
     def _player_property_variant(self, prop_name):

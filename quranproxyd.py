@@ -106,7 +106,13 @@ def main():
 
     watch_state_file(args.state_file, cache, args.budget_bytes, logger)
 
-    mpris = MprisService(logger=logger)
+    fallback_art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover.svg")
+    mpris = MprisService(
+        logger=logger,
+        state_dir=args.state_dir,
+        cache_dir=args.cache_dir,
+        fallback_art=fallback_art,
+    )
     mpris.start()
     watch_stdin(mpris)
 

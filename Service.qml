@@ -395,6 +395,7 @@ Item {
             root.resumeLoadTarget = null;
             root._mpvCommand(["set_property", "time-pos", t.positionMs / 1000]);
         }
+        root._syncMprisState();
     }
 
     function onMpvEndFile(reason) {
@@ -630,6 +631,7 @@ Item {
             status: status,
             hasMedia: root.hasMedia,
             surah: root.surahNumber,
+            reciter: root.hasMedia ? root.reciterId : "",
             title: root.hasMedia ? root.surahLabel(root.surahNumber) : "",
             artist: root.hasMedia ? root.reciterLabel() : "",
             durationMs: Math.max(0, Math.round(root.mpvDurationMs || 0)),
