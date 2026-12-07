@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 BarWidget {
@@ -34,9 +35,11 @@ BarWidget {
     //
 
     // Popup theme roles (bound to the shell Color singleton, never hex).
-    readonly property color fg: Color.popups.text
-    readonly property color accentC: Color.accent
-    readonly property color mutedC: Color.muted
+    readonly property color fg: Commons.Color.popups.text
+    readonly property color accentC: Commons.Color.accent
+    readonly property color mutedC: Commons.Color.muted
+    readonly property color urgentC: root.bar ? root.bar.urgent : Commons.Color.urgent
+    readonly property string barFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
     property bool popupOpen: false
     property string activeTab: "surah" // "surah" | "reciter"
@@ -159,8 +162,8 @@ BarWidget {
     // --- bar icon -----------------------------------------------------------
 
     visible: true
-    implicitWidth: button.implicitWidth
-    implicitHeight: button.implicitHeight
+    implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+    implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
     BarIconButton {
         id: button
@@ -243,7 +246,7 @@ BarWidget {
                                 anchors.centerIn: parent
                                 text: root.iconGlyph
                                 color: root.fg
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.displayLarge
                             }
                         }
@@ -257,7 +260,7 @@ BarWidget {
                                 width: parent.width
                                 text: currentSurah ? Model.surahDisplayLabel(currentSurah, root.lang()) : root.tr("noSurahSelected")
                                 color: root.fg
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.subtitle
                                 font.bold: true
                                 elide: Text.ElideRight
@@ -267,7 +270,7 @@ BarWidget {
                                 width: parent.width
                                 text: currentReciter ? Model.reciterDisplayLabel(currentReciter, root.lang()) : "Quran Player"
                                 color: root.mutedC
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.bodySmall
                                 elide: Text.ElideRight
                             }
@@ -285,7 +288,7 @@ BarWidget {
                             anchors.centerIn: parent
                             text: "󰒓"
                             color: settingsArea.containsMouse ? root.accentC : root.mutedC
-                            font.family: root.bar.fontFamily
+                            font.family: root.barFontFamily
                             font.pixelSize: Style.font.title
                         }
 
@@ -300,7 +303,7 @@ BarWidget {
                         PanelToolTip {
                             visible: settingsArea.containsMouse
                             text: root.tr("settings")
-                            fontFamily: root.bar.fontFamily
+                            fontFamily: root.barFontFamily
                         }
                     }
                 }
@@ -383,7 +386,7 @@ BarWidget {
                             anchors.left: parent.left
                             text: quranService && quranService.player ? Model.formatTime(quranService.player.position) : "0:00"
                             color: root.mutedC
-                            font.family: root.bar.fontFamily
+                            font.family: root.barFontFamily
                             font.pixelSize: Style.font.caption
                         }
 
@@ -391,7 +394,7 @@ BarWidget {
                             anchors.right: parent.right
                             text: quranService && quranService.player ? Model.formatTime(quranService.player.duration) : "0:00"
                             color: root.mutedC
-                            font.family: root.bar.fontFamily
+                            font.family: root.barFontFamily
                             font.pixelSize: Style.font.caption
                         }
                     }
@@ -455,7 +458,7 @@ BarWidget {
                             anchors.centerIn: parent
                             text: quranService && quranService.isPlaying ? "󰏤" : "󰐊"
                             color: root.fg
-                            font.family: root.bar.fontFamily
+                            font.family: root.barFontFamily
                             font.pixelSize: Style.font.iconLarge
                         }
 
@@ -524,7 +527,7 @@ BarWidget {
                             Text {
                                 text: root.tr("browse")
                                 color: root.mutedC
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.bodySmall
                                 font.weight: Font.Medium
                                 anchors.verticalCenter: parent.verticalCenter
@@ -533,7 +536,7 @@ BarWidget {
                             Text {
                                 text: root.browseExpanded ? "" : ""
                                 color: root.mutedC
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.caption
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -577,8 +580,8 @@ BarWidget {
                                 width: parent.width
                                 visible: quranService && quranService.errorMessage !== ""
                                 text: quranService ? quranService.errorMessage : ""
-                                color: root.bar.urgent
-                                font.family: root.bar.fontFamily
+                                color: root.urgentC
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.bodySmall
                                 wrapMode: Text.WordWrap
                             }
@@ -608,7 +611,7 @@ BarWidget {
                                 visible: quranService && quranService.recitersLoading
                                 text: root.tr("loadingReciters")
                                 color: root.mutedC
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.caption
                             }
                         }
@@ -659,7 +662,7 @@ BarWidget {
                                 width: parent.width
                                 placeholderText: root.activeTab === "surah" ? root.tr("searchSurah") : root.tr("searchReciter")
                                 foreground: root.fg
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 text: root.activeTab === "surah" ? root.surahQuery : root.reciterQuery
                                 onTextChanged: {
                                     if (root.activeTab === "surah")
@@ -739,7 +742,7 @@ BarWidget {
                                                 Text {
                                                     text: root.activeTab === "surah" ? (selected ? "󰕾" : (surah.number + "")) : (selected ? "󰐊" : "󰐍")
                                                     color: selected ? root.accentC : root.mutedC
-                                                    font.family: root.bar.fontFamily
+                                                    font.family: root.barFontFamily
                                                     font.pixelSize: root.activeTab === "surah" && selected ? Style.space(13) : Style.font.bodySmall
                                                     width: Style.space(24)
                                                     horizontalAlignment: Text.AlignHCenter
@@ -754,7 +757,7 @@ BarWidget {
                                                     Text {
                                                         text: root.activeTab === "surah" ? Model.surahListLabel(surah, root.lang()) : Model.reciterDisplayLabel(reciter, root.lang())
                                                         color: rowDelegate.rowTitle
-                                                        font.family: root.bar.fontFamily
+                                                        font.family: root.barFontFamily
                                                         font.pixelSize: Style.font.bodySmall
                                                         font.weight: selected ? Font.Medium : Font.Normal
                                                         elide: Text.ElideRight
@@ -764,7 +767,7 @@ BarWidget {
                                                     Text {
                                                         text: root.activeTab === "surah" && surah ? (surah.transliteration + " · " + surah.type) : (reciter && reciter.name !== "" ? reciter.name : "")
                                                         color: rowDelegate.rowSubtitle
-                                                        font.family: root.bar.fontFamily
+                                                        font.family: root.barFontFamily
                                                         font.pixelSize: Style.font.caption
                                                         elide: Text.ElideRight
                                                         width: parent.width
@@ -797,7 +800,7 @@ BarWidget {
                                                         visible: !isDownloading
                                                         text: root.activeTab === "surah" ? (surahDownloaded ? "󰗠" : "󰇚") : (fullDownloaded ? "󰗠" : "󰇚")
                                                         color: rowDelegate.actionColor
-                                                        font.family: root.bar.fontFamily
+                                                        font.family: root.barFontFamily
                                                         font.pixelSize: Style.font.bodySmall
                                                     }
 
@@ -858,7 +861,7 @@ BarWidget {
                                                     PanelToolTip {
                                                         visible: downloadActionArea.containsMouse
                                                         text: root.activeTab === "surah" ? (isDownloading ? root.trArgs("downloading", [Model.reciterDisplayLabel(root.currentReciter, root.lang())]) : (surahDownloaded ? root.tr("downloaded") : root.tr("download"))) : (isDownloading ? root.trArgs("downloading", [Model.reciterDisplayLabel(reciter, root.lang())]) : (fullDownloaded ? root.tr("downloaded") : root.tr("download")))
-                                                        fontFamily: root.bar.fontFamily
+                                                        fontFamily: root.barFontFamily
                                                     }
                                                 }
                                             }
@@ -872,7 +875,7 @@ BarWidget {
                                 visible: root.currentFiltered().length === 0
                                 text: root.trArgs("noResults", [root.activeTab === "surah" ? root.surahQuery : root.reciterQuery])
                                 color: root.mutedC
-                                font.family: root.bar.fontFamily
+                                font.family: root.barFontFamily
                                 font.pixelSize: Style.font.bodySmall
                                 wrapMode: Text.WordWrap
                                 horizontalAlignment: Text.AlignHCenter
@@ -905,7 +908,7 @@ BarWidget {
                     Text {
                         text: root.tr("settings")
                         color: root.fg
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.title
                         font.bold: true
                         anchors.verticalCenter: parent.verticalCenter
@@ -919,7 +922,7 @@ BarWidget {
                     Text {
                         text: root.tr("language")
                         color: root.mutedC
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.caption
                     }
 
@@ -943,16 +946,16 @@ BarWidget {
                     width: parent.width
                     height: Style.space(36)
                     radius: Style.spacing.labelGap
-                    color: Util.alpha(root.bar.urgent, clearCacheArea.containsMouse ? 0.22 : 0.12)
-                    borderSpec: Border.flat(root.bar.urgent, 1)
+                    color: Util.alpha(root.urgentC, clearCacheArea.containsMouse ? 0.22 : 0.12)
+                    borderSpec: Border.flat(root.urgentC, 1)
 
                     Text {
                         anchors.left: parent.left
                         anchors.leftMargin: Style.space(12)
                         anchors.verticalCenter: parent.verticalCenter
                         text: "󰆴"
-                        color: root.bar.urgent
-                        font.family: root.bar.fontFamily
+                        color: root.urgentC
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.bodySmall
                     }
 
@@ -961,8 +964,8 @@ BarWidget {
                         anchors.leftMargin: Style.space(36)
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.tr("clearCache")
-                        color: root.bar.urgent
-                        font.family: root.bar.fontFamily
+                        color: root.urgentC
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.bodySmall
                     }
 
@@ -972,7 +975,7 @@ BarWidget {
                         anchors.verticalCenter: parent.verticalCenter
                         text: quranService ? root.trArgs("cacheSize", [Model.formatSize(quranService.proxySizeBytes)]) : ""
                         color: root.mutedC
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.caption
                     }
 
@@ -1020,7 +1023,7 @@ BarWidget {
                         anchors.centerIn: parent
                         text: root.iconGlyph
                         color: root.fg
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.title
                     }
                 }
@@ -1034,7 +1037,7 @@ BarWidget {
                         width: parent.width
                         text: root.tr("download")
                         color: root.fg
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.subtitle
                         font.bold: true
                     }
@@ -1043,7 +1046,7 @@ BarWidget {
                         width: parent.width
                         text: root.pendingDownloadReciter ? Model.reciterDisplayLabel(root.pendingDownloadReciter, root.lang()) : ""
                         color: root.accentC
-                        font.family: root.bar.fontFamily
+                        font.family: root.barFontFamily
                         font.pixelSize: Style.font.bodySmall
                         elide: Text.ElideRight
                     }
@@ -1066,7 +1069,7 @@ BarWidget {
                     return root.tr("downloadDesc");
                 }
                 color: root.mutedC
-                font.family: root.bar.fontFamily
+                font.family: root.barFontFamily
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.WordWrap
             }
@@ -1090,7 +1093,7 @@ BarWidget {
                     anchors.centerIn: parent
                     text: quranService ? (quranService.downloadDone + " / " + quranService.downloadTotal) : ""
                     color: root.fg
-                    font.family: root.bar.fontFamily
+                    font.family: root.barFontFamily
                     font.pixelSize: Style.font.bodySmall
                 }
             }
